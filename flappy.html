@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Neon Flap</title>
+  <style>
+    :root{
+      --bg:#0b1020;        /* dark space */
+      --fg:#d8e1ff;        /* light text */
+      --neon:#6cf3ff;      /* neon cyan */
+      --neon2:#a66bff;     /* neon purple */
+      --accent:#30ff7f;    /* neon green */
+    }
+    html,body{height:100%;margin:0;background:radial-gradient(1200px 800px at 50% -20%, #101a3a 0%, #0b1020 60%);} 
+    body{display:flex;align-items:center;justify-content:center;font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:var(--fg);}    
+    .wrap{width:min(96vw,520px);}
+    #game{width:100%;height:auto;display:block;background:linear-gradient(#0b132b,#0b1020 60%); border:2px solid rgba(255,255,255,.08); box-shadow:0 0 24px rgba(108,243,255,.25) inset,0 0 60px rgba(166,107,255,.23); border-radius:16px;}
+    .hud{display:flex;gap:10px;justify-content:space-between;align-items:center;margin:.5rem 0 0}
+    .btn{border:0;border-radius:12px;padding:.6rem .9rem;background:linear-gradient(90deg,var(--neon),var(--neon2));color:#001018;font-weight:700;letter-spacing:.3px;cursor:pointer;box-shadow:0 8px 18px rgba(108,243,255,.25);}
+    .btn.secondary{background:#111a33;color:var(--fg);box-shadow:0 0 0 1px rgba(255,255,255,.08) inset;}
+    .score{font-weight:800;text-shadow:0 0 12px var(--neon);}
+    .muted{opacity:.7;font-size:.9rem}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="game" width="420" height="640" aria-label="Neon Flap game" role="img"></canvas>
+    <div class="hud">
+      <div class="score">Score: <span id="score">0</span> • Best: <span id="best">0</span></div>
+      <div>
+        <button id="btnPause" class="btn secondary" aria-label="Pause or resume">Pause</button>
+        <button id="btnRestart" class="btn" aria-label="Restart">Restart</button>
+      </div>
+    </div>
+    <p class="muted">Tap / Click / Space to flap • Avoid the gates • Mobile-friendly • Vanilla JS</p>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const c = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl  = document.getElementById('best');
+  const btnPause = document.getElementById('btnPause');
+  const btnRestart = document.getElementById('btnRestart');
+
+  const W = canvas.width, H = canvas.height;
+
+  // ----- Game State -----
+  let running = false, paused = false;
+  let tLast = 0; // previous timestamp
+  let score = 0, best = +localStorage.getItem('neonflap_best') || 0;
+  bestEl.textContent = best;
+
+  const bird = {
+    x: W*0.28,
+    y: H*0.44,
+    r: 16,
+    vy: 0,
+  };
+
+  const physics = {
+    gravity: 1500,     // px/s^2
+    flap: -420,        // px/s impulse
+    maxVy: 720
+  };
+
+  const pipes = [];
+  const gapMin = 130, gapMax = 170;
+  const pipeW = 70;
+  const pipeInterval = 1400; // ms between spawns
+  let sincePipe = 0;
+
+  function rand(min, max){ return Math.random()*(max-min)+min; }
+
+  function reset(){
+    score = 0; scoreEl.textContent = 0;
+    bird.y = H*0.44; bird.vy = 0;
+    pipes.length = 0; sincePipe = 0;
+    running = true; paused = false; btnPause.textContent = 'Pause';
+  }
+
+  // ----- Rendering helpers -----
+  function neonRect(x,y,w,h,color){
+    c.fillStyle = color; c.shadowColor = color; c.shadowBlur = 16; c.fillRect(x,y,w,h); c.shadowBlur=0;
+  }
+  function neonCircle(x,y,r,grad){
+    const g = c.createRadialGradient(x,y,2,x,y,r);
+    g.addColorStop(0, grad[0]); g.addColorStop(1, grad[1]);
+    c.fillStyle = g; c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.fill();
+  }
+
+  function drawBackground(dt){
+    // Stars parallax
+    c.fillStyle = 'rgba(255,255,255,.06)';
+    const n = 24;
+    for(let i=0;i<n;i++){
+      const sx = (i*117 + (Date.now()/30)%W) % W;
+      const sy = (i*73) % H;
+      c.fillRect(sx, sy, 2, 2);
+    }
+  }
+
+  function drawBird(){
+    const tilt = Math.max(-0.6, Math.min(0.6, bird.vy/500));
+    c.save();
+    c.translate(bird.x, bird.y);
+    c.rotate(tilt);
+    neonCircle(0,0,bird.r,['#6cf3ff','#0ff2']);
+    // wing
+    c.fillStyle = '#a66bff';
+    c.beginPath(); c.ellipse(-3,4,10,6,0,0,Math.PI*2); c.fill();
+    // eye
+    c.fillStyle = '#001018'; c.beginPath(); c.arc(6,-4,3,0,Math.PI*2); c.fill();
+    c.restore();
+  }
+
+  function spawnPipe(){
+    const gap = rand(gapMin, gapMax);
+    const center = rand(120, H-160);
+    pipes.push({ x: W+10, w: pipeW, top: center-gap/2, bottom: center+gap/2, passed:false, vx: 180 });
+  }
+
+  function update(dt){
+    if(!running || paused) return;
+
+    // Bird physics
+    bird.vy += physics.gravity * dt; if(bird.vy > physics.maxVy) bird.vy = physics.maxVy;
+    bird.y += bird.vy * dt;
+
+    // Ground/ceiling collision
+    if(bird.y - bird.r < 0 || bird.y + bird.r > H){ gameOver(); }
+
+    // Pipes
+    sincePipe += dt*1000;
+    if(sincePipe > pipeInterval){ spawnPipe(); sincePipe = 0; }
+
+    for(let i=pipes.length-1;i>=0;i--){
+      const p = pipes[i];
+      p.x -= p.vx * dt;
+
+      // score
+      if(!p.passed && p.x + p.w < bird.x){ p.passed = true; score++; scoreEl.textContent = score; }
+
+      // remove offscreen
+      if(p.x + p.w < -50){ pipes.splice(i,1); continue; }
+
+      // collision
+      const inX = bird.x + bird.r > p.x && bird.x - bird.r < p.x + p.w;
+      const hitTop = bird.y - bird.r < p.top;
+      const hitBottom = bird.y + bird.r > p.bottom;
+      if(inX && (hitTop || hitBottom)) gameOver();
+    }
+  }
+
+  function draw(){
+    c.clearRect(0,0,W,H);
+    drawBackground();
+
+    // Pipes
+    pipes.forEach(p => {
+      neonRect(p.x, 0, p.w, p.top, '#38f5');
+      neonRect(p.x, p.bottom, p.w, H - p.bottom, '#a6f5');
+      // glowing edges
+      c.fillStyle = 'rgba(255,255,255,.12)';
+      c.fillRect(p.x, p.top-4, p.w, 4);
+      c.fillRect(p.x, p.bottom, p.w, 4);
+    });
+
+    drawBird();
+  }
+
+  function gameOver(){
+    running = false;
+    best = Math.max(best, score); localStorage.setItem('neonflap_best', best); bestEl.textContent = best;
+    // Overlay
+    c.save();
+    c.fillStyle = 'rgba(5,8,16,.72)'; c.fillRect(0,0,W,H);
+    c.textAlign='center';
+    c.font = '700 32px system-ui,Segoe UI,Roboto'; c.fillStyle = '#d8e1ff';
+    c.fillText('Game Over', W/2, H/2 - 12);
+    c.font = '600 18px system-ui,Segoe UI,Roboto'; c.fillStyle = '#9fb3ff';
+    c.fillText(`Score: ${score}  •  Best: ${best}`, W/2, H/2 + 18);
+    c.fillStyle = '#30ff7f'; c.fillText('Tap / Space to restart', W/2, H/2 + 48);
+    c.restore();
+  }
+
+  // ----- Loop -----
+  function loop(ts){
+    const dt = Math.min(0.032, (ts - tLast) / 1000 || 0); // cap to ~30 FPS delta
+    tLast = ts;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // ----- Controls -----
+  function flap(){ if(!running){ reset(); return; } if(paused) return; bird.vy = physics.flap; }
+  window.addEventListener('keydown', e=>{ if(e.code==='Space' || e.code==='ArrowUp'){ e.preventDefault(); flap(); } });
+  canvas.addEventListener('pointerdown', flap, {passive:true});
+
+  btnPause.onclick = () => { if(!running) return; paused = !paused; btnPause.textContent = paused ? 'Resume' : 'Pause'; };
+  btnRestart.onclick = reset;
+
+  // Boot
+  reset();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
